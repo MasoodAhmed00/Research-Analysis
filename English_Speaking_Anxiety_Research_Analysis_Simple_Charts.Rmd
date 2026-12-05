@@ -1,0 +1,1891 @@
+---
+title: "English-Speaking Anxiety Among Undergraduate Students"
+author: "Masood Datalyst"
+date: "`r format(Sys.Date(), '%d %B %Y')`"
+output:
+  html_document:
+    toc: true
+    toc_depth: '2'
+    df_print: paged
+  pdf_document:
+    latex_engine: xelatex
+    toc: true
+    toc_depth: 2
+    number_sections: true
+subtitle: Exploratory analysis of survey responses
+geometry: margin=0.75in
+fontsize: 10pt
+---
+
+# Research purpose
+
+This report analyses the survey **English Classroom Anxiety survey (Responses).xlsx** to address four research questions:
+
+1. What are the major perceived sources of English-speaking anxiety among undergraduate students?
+2. What linguistic, psychological, and classroom-related factors contribute to students' English-speaking anxiety?
+3. What coping strategies do students use to manage their English-speaking anxiety?
+4. How are students' perceived sources of anxiety associated with their reported coping strategies?
+
+The report combines descriptive analysis of the 33 closed-ended anxiety statements with exploratory content coding of the open-ended question: *“What makes you feel most nervous in your English class, and what helps you feel more comfortable?”* It includes an expanded visualization gallery covering response distributions, item-level uncertainty, item correlations, respondent profiles, subgroup comparisons, domain patterns, coping-theme overlap, and source–coping associations. Each visualization is generated in its own labelled R code chunk.
+
+> **Important data limitation:** The workbook contains 15 additional structured coping-strategy columns, but every cell in those columns is blank for all 106 respondents. Therefore, Questions 3 and 4 are analysed using the open-ended responses only. These results must be described as **themes mentioned in written responses**, not as results from the missing structured coping scale.
+
+# Method and analytical decisions
+
+- The workbook contains 106 consented responses, 33 five-point agreement items, one open-ended response field, and 15 empty structured coping fields.
+- Likert responses are standardised to *Strongly disagree*, *Disagree*, *Neutral*, *Agree*, and *Strongly agree*. The spelling variant “Strongly sagree” is treated as “Strongly agree”.
+- Anxiety items are scored from 1 to 5, with higher values indicating greater anxiety. Items 2, 5, 8, 11, 14, 18, 22, 28, and 32 are reverse-coded because agreement with those statements indicates lower anxiety.
+- The three domains used for Question 2 are **working content groupings** created for this exploratory report. They are not validated subscales, and they should not be presented as the result of a validated factor analysis.
+- The open-ended responses are coded with transparent keyword dictionaries. A response can receive more than one code. The coding is a reproducible first pass and should be checked against the original responses by the researcher before making final qualitative claims.
+- Associations in Question 4 are exploratory co-occurrence relationships. They do not demonstrate causation.
+
+# Setup and data import
+
+The Excel workbook should be saved in the same folder as this `.Rmd` file. The code also checks a `data/` subfolder. When knitting to PDF in RStudio, choose **Knit**. The first run may install the listed R packages and requires an internet connection for package installation.
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  echo = FALSE,
+  warning = FALSE,
+  message = FALSE,
+  fig.align = "center",
+  fig.width = 10,
+  fig.height = 6,
+  dpi = 300,
+  out.width = "100%",
+  fig.pos = "H"
+)
+
+required_packages <- c(
+  "readxl", "dplyr", "tidyr", "purrr", "stringr", "ggplot2",
+  "forcats", "scales", "tibble", "readr", "knitr",
+  "wordcloud", "RColorBrewer"
+)
+missing_packages <- required_packages[
+  !vapply(required_packages, requireNamespace, logical(1), quietly = TRUE)
+]
+if (length(missing_packages) > 0) {
+  install.packages(missing_packages, repos = "https://cloud.r-project.org")
+}
+invisible(lapply(required_packages, library, character.only = TRUE))
+
+theme_set(
+  theme_minimal(base_size = 10) +
+    theme(
+      panel.grid.minor = element_blank(),
+      plot.title = element_text(face = "bold", size = 12),
+      plot.subtitle = element_text(size = 9),
+      axis.title = element_text(face = "bold"),
+      strip.text = element_text(face = "bold"),
+      legend.position = "bottom"
+    )
+)
+
+input_file <- ("C:/Users/Masood Ahmed/Downloads/English Classroom Anxiety survey (Responses).xlsx")
+if (!file.exists(input_file)) {
+  data_candidate <- file.path("data", input_file)
+  if (file.exists(data_candidate)) {
+    input_file <- data_candidate
+  }
+}
+if (!file.exists(input_file)) {
+  stop(
+    "Cannot find the Excel workbook. Save 'English Classroom Anxiety survey (Responses).xlsx' " ,
+    "in the same folder as this Rmd file or inside a folder named 'data'."
+  )
+}
+
+raw_import <- readxl::read_excel(
+  path = input_file,
+  sheet = 1,
+  .name_repair = "minimal"
+)
+original_headers <- names(raw_import)
+if (ncol(raw_import) < 58) {
+  stop("The workbook does not contain the expected 58 survey columns. Check that the correct file was selected.")
+}
+
+# Assign stable positional names because the original survey headers are long.
+names(raw_import) <- paste0("v", seq_len(ncol(raw_import)))
+consent_norm <- stringr::str_to_lower(stringr::str_squish(as.character(raw_import$v2)))
+consented_rows <- !is.na(consent_norm) & consent_norm %in% c("yes, i agree", "yes")
+excluded_without_consent <- sum(!consented_rows)
+data <- tibble::as_tibble(raw_import[consented_rows, , drop = FALSE])
+data$respondent_id <- seq_len(nrow(data))
+if (nrow(data) == 0) stop("No consented responses were found in the workbook.")
+
+# The workbook layout is: demographics v1-v9; anxiety items v10-v42;
+# open response v43; structured coping items v44-v58; an unused extra column may follow.
+item_columns <- paste0("v", 10:42)
+open_response_column <- "v43"
+coping_columns <- paste0("v", 44:58)
+
+likert_levels <- c(
+  "Strongly disagree", "Disagree", "Neutral", "Agree", "Strongly agree"
+)
+normalise_likert <- function(x) {
+  x <- stringr::str_to_lower(stringr::str_squish(as.character(x)))
+  x <- stringr::str_replace_all(x, "strongly\\s+s?agree", "strongly agree")
+  dplyr::case_when(
+    x == "strongly disagree" ~ "Strongly disagree",
+    x == "disagree" ~ "Disagree",
+    x == "neutral" ~ "Neutral",
+    x == "agree" ~ "Agree",
+    x == "strongly agree" ~ "Strongly agree",
+    TRUE ~ NA_character_
+  )
+}
+
+item_text <- stringr::str_match(original_headers[10:42], "\\[(.*)\\]")[, 2]
+missing_item_labels <- is.na(item_text) | item_text == ""
+item_text[missing_item_labels] <- original_headers[10:42][missing_item_labels]
+item_text <- stringr::str_squish(item_text)
+
+reverse_items <- c(2, 5, 8, 11, 14, 18, 22, 28, 32)
+linguistic_items <- c(4, 15, 21, 25, 27, 29, 30)
+classroom_items <- c(3, 9, 13, 19, 20, 24, 31, 33)
+psychological_items <- setdiff(1:33, c(linguistic_items, classroom_items))
+
+item_info <- tibble::tibble(
+  item_no = 1:33,
+  item_text = item_text,
+  item_short = paste0("Q", 1:33, ": ", stringr::str_trunc(item_text, 68)),
+  reverse_coded = item_no %in% reverse_items,
+  domain = dplyr::case_when(
+    item_no %in% linguistic_items ~ "Linguistic / comprehension",
+    item_no %in% psychological_items ~ "Psychological / self-perception",
+    item_no %in% classroom_items ~ "Classroom / interactional",
+    TRUE ~ NA_character_
+  )
+)
+
+likert_long <- data %>%
+  dplyr::select(respondent_id, dplyr::all_of(item_columns)) %>%
+  tidyr::pivot_longer(
+    cols = dplyr::all_of(item_columns),
+    names_to = "item_col",
+    values_to = "raw_response"
+  ) %>%
+  dplyr::mutate(
+    item_no = as.integer(stringr::str_remove(item_col, "^v")) - 9L,
+    response_label = normalise_likert(raw_response),
+    raw_score = match(response_label, likert_levels)
+  ) %>%
+  dplyr::left_join(item_info, by = "item_no") %>%
+  dplyr::mutate(
+    anxiety_score = dplyr::if_else(reverse_coded, 6 - raw_score, raw_score),
+    anxiety_label = factor(anxiety_score, levels = 1:5, labels = likert_levels)
+  )
+
+item_summary <- likert_long %>%
+  dplyr::group_by(item_no, item_text, item_short, domain, reverse_coded) %>%
+  dplyr::summarise(
+    n_valid = sum(!is.na(anxiety_score)),
+    mean_anxiety = mean(anxiety_score, na.rm = TRUE),
+    median_anxiety = median(anxiety_score, na.rm = TRUE),
+    high_anxiety_pct = 100 * mean(anxiety_score >= 4, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+respondent_overall <- likert_long %>%
+  dplyr::group_by(respondent_id) %>%
+  dplyr::summarise(
+    overall_anxiety = mean(anxiety_score, na.rm = TRUE),
+    completed_items = sum(!is.na(anxiety_score)),
+    .groups = "drop"
+  )
+
+respondent_domains <- likert_long %>%
+  dplyr::group_by(respondent_id, domain) %>%
+  dplyr::summarise(
+    domain_score = mean(anxiety_score, na.rm = TRUE),
+    completed_domain_items = sum(!is.na(anxiety_score)),
+    .groups = "drop"
+  )
+
+profile <- tibble::tibble(
+  respondent_id = data$respondent_id,
+  age_group = stringr::str_squish(as.character(data$v3)),
+  gender = stringr::str_squish(as.character(data$v4)),
+  university = stringr::str_squish(as.character(data$v5)),
+  semester = stringr::str_squish(as.character(data$v6)),
+  mother_tongue = stringr::str_squish(as.character(data$v7)),
+  years_learning = stringr::str_squish(as.character(data$v8)),
+  proficiency = stringr::str_squish(as.character(data$v9))
+) %>%
+  dplyr::mutate(
+    proficiency = factor(proficiency, levels = c("Basic", "Intermediate", "Advanced")),
+    years_learning = factor(
+      years_learning,
+      levels = c("Less than 5 years", "5 - 10 years", "More than 10 years")
+    )
+  )
+
+respondent_scores <- respondent_overall %>%
+  dplyr::left_join(profile, by = "respondent_id")
+
+# Open-ended responses are coded separately from the blank structured coping fields.
+responses <- tibble::tibble(
+  respondent_id = data$respondent_id,
+  response_text = as.character(data[[open_response_column]])
+) %>%
+  dplyr::mutate(
+    response_text = dplyr::coalesce(response_text, ""),
+    response_clean = stringr::str_squish(response_text),
+    placeholder_only = stringr::str_detect(
+      response_clean,
+      stringr::regex("^(?:\\.*|no|yes|yas|n/?a|i don't know|i do not know|don't know|none|nothing)$", ignore_case = TRUE)
+    ),
+    is_informative = response_clean != "" & !placeholder_only
+  )
+
+# Transparent first-pass qualitative code dictionaries. Review the exported coded CSV.
+source_patterns <- c(
+  performance = "\\b(speak\\w*|talk\\w*|speech\\w*|present\\w*|public speaking|in front of|front of (the )?(class|everyone|others)|answer\\w*|called|call my name|oral)\\b",
+  unprepared = "\\b(unprepared|without preparation|not prepared|no preparation|unexpected|sudden|impromptu|on[- ]the[- ]spot|randomly|called out|no idea.*say|haven't prepared)\\b",
+  linguistic_accuracy = "\\b(grammar|grammatical|pronounc\\w*|accent|vocab\\w*|word\\w*|sentence\\w*|mistake\\w*|error\\w*|fluency|english is not perfect|appropriate word|correct sentence)\\b",
+  comprehension = "\\b(understand\\w*|meaning|difficult word|confus\\w*|forget|forgot|rules)\\b",
+  negative_evaluation = "\\b(judg\\w*|laugh\\w*|make fun|mock\\w*|critic\\w*|embarrass\\w*|people.*better|students.*better|afraid.*judg)\\b",
+  teacher_classroom_trigger = "\\b(teacher.*(ask\\w*|call\\w*|correct\\w*|point\\w*|judg\\w*|laugh\\w*|sudden|unexpected)|called (on|out)|correction|on[- ]the[- ]spot|class moves|classroom environment|environment.*(uncomfortable|nervous|judg\\w*)|unfriendly|strict teacher|fast[- ]paced)\\b",
+  confidence_self_perception = "\\b(confiden\\w*|self[- ]belief|belief in myself|low confidence|not confident|self conscious|self-conscious|unable to answer|not perfect|english is not perfect)\\b",
+  explicit_no_anxiety = "\\b(nothing makes me nervous|nothing makes me feel nervous|nothing really makes me feel nervous|not nervous|never nervous|no anxiety|nothing much that makes me feel nervous)\\b"
+)
+
+strategy_patterns <- c(
+  preparation_practice = "\\b(prepar\\w*|practi[cs]\\w*|rehears\\w*|study\\w*|review\\w*|notes|vocab\\w*|ahead of time|beforehand|in advance|every day|daily|listen to correct pronunciation)\\b",
+  teacher_support = "\\b(teacher|support\\w*|encourag\\w*|friendly|kind|patient|welcome|warm|compliment|gives? me time|time to think|explain\\w*|simple words|slowly|clearly|without fear|without being judged)\\b",
+  peer_support = "\\b(friend\\w*|classmate\\w*|peer\\w*|small group|group\\w*|study with|practice with|practise with|everyone.*support|other students.*support)\\b",
+  confidence_regulation = "\\b(confiden\\w*|self[- ]belief|belief on myself|believe in myself|calm\\w*|relax\\w*|not worrying|take it easy|reacting calmly|patien\\w*|mindset)\\b",
+  help_seeking_language = "\\b(ask(ing)? questions?|ask.*help|someone teach|learn.*sentence|correct pronunciation|explain instead|use.*(word|vocab)|connective words|write.*thoughts|writing|written classes|listen to the teacher)\\b",
+  avoidance_alternative = "\\b(avoid\\w*|stay silent|silent|rather than (saying|speaking)|writing|written classes|listen to the teacher|not speak)\\b"
+)
+
+make_binary_flags <- function(text_vector, patterns) {
+  flag_list <- lapply(patterns, function(pattern) {
+    as.integer(stringr::str_detect(text_vector, stringr::regex(pattern, ignore_case = TRUE)))
+  })
+  out <- tibble::as_tibble(flag_list)
+  names(out) <- names(patterns)
+  out
+}
+
+source_labels <- c(
+  performance = "Speaking / public performance",
+  unprepared = "Unexpected / unprepared speaking",
+  linguistic_accuracy = "Grammar, vocabulary / pronunciation",
+  comprehension = "Comprehension / processing difficulty",
+  negative_evaluation = "Fear of judgement / peer reaction",
+  teacher_classroom_trigger = "Teacher / classroom conditions",
+  confidence_self_perception = "Confidence / self-perception",
+  explicit_no_anxiety = "Explicitly reports little or no anxiety"
+)
+
+strategy_labels <- c(
+  preparation_practice = "Preparation / regular practice",
+  teacher_support = "Teacher support / encouragement",
+  peer_support = "Peer support / collaboration",
+  confidence_regulation = "Confidence / self-regulation",
+  help_seeking_language = "Help-seeking / language strategies",
+  avoidance_alternative = "Avoidance / alternative participation"
+)
+
+coded_responses <- dplyr::bind_cols(
+  responses,
+  make_binary_flags(responses$response_clean, source_patterns) %>% dplyr::rename_with(~ paste0("src_", .x)),
+  make_binary_flags(responses$response_clean, strategy_patterns) %>% dplyr::rename_with(~ paste0("cop_", .x))
+)
+
+n_respondents <- nrow(data)
+n_informative_text <- sum(responses$is_informative)
+structured_coping_nonempty <- sum(vapply(
+  data[coping_columns],
+  function(x) sum(!is.na(x) & stringr::str_squish(as.character(x)) != ""),
+  numeric(1)
+))
+
+source_summary <- coded_responses %>%
+  dplyr::filter(is_informative) %>%
+  dplyr::select(dplyr::starts_with("src_")) %>%
+  tidyr::pivot_longer(dplyr::everything(), names_to = "code", values_to = "flag") %>%
+  dplyr::group_by(code) %>%
+  dplyr::summarise(n = sum(flag, na.rm = TRUE), .groups = "drop") %>%
+  dplyr::mutate(
+    code_key = stringr::str_remove(code, "^src_"),
+    theme = unname(source_labels[code_key]),
+    pct = 100 * n / max(n_informative_text, 1)
+  )
+
+strategy_summary <- coded_responses %>%
+  dplyr::filter(is_informative) %>%
+  dplyr::select(dplyr::starts_with("cop_")) %>%
+  tidyr::pivot_longer(dplyr::everything(), names_to = "code", values_to = "flag") %>%
+  dplyr::group_by(code) %>%
+  dplyr::summarise(n = sum(flag, na.rm = TRUE), .groups = "drop") %>%
+  dplyr::mutate(
+    code_key = stringr::str_remove(code, "^cop_"),
+    theme = unname(strategy_labels[code_key]),
+    pct = 100 * n / max(n_informative_text, 1)
+  )
+
+output_dir <- "analysis_outputs"
+if (!dir.exists(output_dir)) dir.create(output_dir, recursive = TRUE)
+readr::write_csv(coded_responses, file.path(output_dir, "coded_open_responses_for_manual_review.csv"))
+readr::write_csv(item_summary, file.path(output_dir, "anxiety_item_summary.csv"))
+readr::write_csv(source_summary, file.path(output_dir, "open_response_source_themes.csv"))
+readr::write_csv(strategy_summary, file.path(output_dir, "open_response_coping_themes.csv"))
+```
+
+# Data overview and quality checks
+
+This section checks the number of usable records, completeness of the anxiety items, the open-ended response field, and the structured coping columns before interpreting the results.
+
+```{r data-quality}
+quality_table <- tibble::tibble(
+  Measure = c(
+    "Consented respondents included",
+    "Rows excluded because consent was not recorded as yes",
+    "Anxiety item responses available",
+    "Expected anxiety item responses",
+    "Informative open-ended responses",
+    "Blank / placeholder open-ended responses",
+    "Non-empty cells in the 15 structured coping columns"
+  ),
+  Value = c(
+    n_respondents,
+    excluded_without_consent,
+    sum(!is.na(likert_long$anxiety_score)),
+    n_respondents * 33,
+    n_informative_text,
+    n_respondents - n_informative_text,
+    structured_coping_nonempty
+  )
+)
+knitr::kable(quality_table, caption = "Dataset completeness checks", align = c("l", "r"))
+```
+
+```{r respondent-profile, fig.height=6}
+profile_long <- profile %>%
+  dplyr::select(age_group, gender, proficiency, years_learning) %>%
+  tidyr::pivot_longer(dplyr::everything(), names_to = "profile_variable", values_to = "category") %>%
+  dplyr::filter(!is.na(category), category != "") %>%
+  dplyr::count(profile_variable, category, name = "n") %>%
+  dplyr::group_by(profile_variable) %>%
+  dplyr::mutate(pct = 100 * n / sum(n)) %>%
+  dplyr::ungroup() %>%
+  dplyr::mutate(
+    profile_variable = factor(
+      profile_variable,
+      levels = c("age_group", "gender", "proficiency", "years_learning"),
+      labels = c("Age group", "Gender", "Self-rated proficiency", "Years learning English")
+    ),
+    category = forcats::fct_reorder(category, n)
+  )
+
+ggplot(profile_long, aes(x = pct, y = category)) +
+  geom_col(width = 0.68, fill = "#356B8C", alpha = 0.9) +
+  geom_text(aes(label = paste0(n, "  (", round(pct, 1), "%)")), hjust = -0.08, size = 3) +
+  facet_wrap(~ profile_variable, scales = "free_y", ncol = 2) +
+  scale_x_continuous(expand = expansion(mult = c(0, 0.22)), labels = function(x) paste0(x, "%")) +
+  labs(
+    title = "Respondent profile",
+    subtitle = "Percentages are calculated within each profile variable",
+    x = "Share of respondents", y = NULL
+  ) +
+  theme(panel.grid.major.y = element_blank())
+```
+
+The profile chart describes the composition of this survey sample. It does not establish that the sample represents all undergraduate students.
+
+
+
+## 0.2 Visual audit of data completeness
+
+This figure compares the proportion of available responses across the three main survey blocks. It makes the empty structured coping section visible rather than hiding it in a table.
+
+```{r data-completeness-visual, fig.height=4.8}
+completeness_plot <- tibble::tibble(
+  data_block = c("Anxiety statements", "Open-ended response", "Structured coping items"),
+  completed = c(
+    sum(!is.na(likert_long$anxiety_score)),
+    n_informative_text,
+    structured_coping_nonempty
+  ),
+  expected = c(
+    n_respondents * length(item_columns),
+    n_respondents,
+    n_respondents * length(coping_columns)
+  )
+) %>%
+  dplyr::mutate(
+    completion_pct = 100 * completed / pmax(expected, 1),
+    data_block = factor(data_block, levels = rev(data_block))
+  )
+
+ggplot(completeness_plot, aes(x = completion_pct, y = data_block)) +
+  geom_col(width = 0.58, fill = "#4C7894", alpha = 0.9) +
+  geom_text(
+    aes(label = paste0(round(completion_pct, 1), "%  (", completed, "/", expected, ")")),
+    hjust = -0.08, size = 3.2
+  ) +
+  scale_x_continuous(limits = c(0, 125), breaks = seq(0, 100, 20), labels = function(x) paste0(x, "%")) +
+  labs(
+    title = "Completeness of the survey data blocks",
+    subtitle = "Anxiety items are complete; open-ended completion means a non-empty informative response",
+    x = "Completion rate", y = NULL
+  ) +
+  theme(panel.grid.major.y = element_blank())
+```
+
+## 0.3 Distribution of overall English-class anxiety
+
+The histogram shows how respondent-level mean anxiety scores are distributed across the sample. The dashed reference line marks the neutral midpoint of the five-point scale.
+
+```{r overall-anxiety-distribution, fig.height=5.2}
+ggplot(respondent_scores, aes(x = overall_anxiety)) +
+  geom_histogram(aes(y = after_stat(density)), bins = 16, fill = "#6C94A8", colour = "white", alpha = 0.9) +
+  geom_density(linewidth = 1.1, colour = "#A34236", adjust = 1.05) +
+  geom_rug(alpha = 0.18, sides = "b") +
+  geom_vline(xintercept = 3, linetype = "dashed", linewidth = 0.8, colour = "grey35") +
+  scale_x_continuous(limits = c(1, 5), breaks = 1:5) +
+  labs(
+    title = "Distribution of respondent-level anxiety scores",
+    subtitle = "Each score is the mean of the respondent's 33 anxiety-oriented item responses",
+    x = "Overall anxiety score (1 = lower anxiety; 5 = higher anxiety)", y = "Density"
+  )
+```
+
+## 0.4 Overall anxiety across age and gender groups
+
+This grouped distribution plot provides a sample-description view of anxiety scores. Group sizes should be considered before interpreting apparent differences.
+
+```{r overall-anxiety-demographic-groups, fig.height=6.2}
+demographic_anxiety <- respondent_scores %>%
+  dplyr::filter(!is.na(overall_anxiety), !is.na(age_group), age_group != "", !is.na(gender), gender != "") %>%
+  dplyr::mutate(
+    age_group = forcats::fct_infreq(as.factor(age_group)),
+    gender = forcats::fct_infreq(as.factor(gender))
+  )
+
+ggplot(demographic_anxiety, aes(x = age_group, y = overall_anxiety, fill = gender)) +
+  geom_violin(
+    position = position_dodge(width = 0.82),
+    scale = "width", trim = FALSE, alpha = 0.42, colour = NA
+  ) +
+  geom_boxplot(
+    position = position_dodge(width = 0.82),
+    width = 0.16, outlier.shape = NA, alpha = 0.85,
+    colour = "grey25"
+  ) +
+  geom_point(
+    aes(colour = gender),
+    position = position_jitterdodge(jitter.width = 0.08, dodge.width = 0.82),
+    alpha = 0.30, size = 1.2, show.legend = FALSE
+  ) +
+  scale_y_continuous(limits = c(1, 5), breaks = 1:5) +
+  labs(
+    title = "Overall anxiety distribution by age group and gender",
+    subtitle = "Violin = distribution shape; box = median and interquartile range; dots = respondents",
+    x = "Age group", y = "Overall anxiety score", fill = "Gender"
+  ) +
+  theme(panel.grid.major.x = element_blank())
+```
+
+
+## 0.5 Simple chart: gender composition (pie chart)
+
+Each slice shows the share of respondents in one gender category. The labels include both the number of respondents and the percentage.
+
+```{r simple-gender-pie, fig.height=5.5, fig.width=7}
+gender_pie_data <- profile %>%
+  dplyr::mutate(gender = stringr::str_squish(as.character(gender))) %>%
+  dplyr::filter(!is.na(gender), gender != "") %>%
+  dplyr::count(gender, name = "respondents") %>%
+  dplyr::mutate(
+    percentage = 100 * respondents / sum(respondents),
+    chart_label = paste0(gender, "\n", respondents, " (", round(percentage, 1), "%)")
+  )
+
+ggplot(gender_pie_data, aes(x = "", y = respondents, fill = gender)) +
+  geom_col(width = 1, colour = "white", linewidth = 1) +
+  coord_polar(theta = "y") +
+  geom_text(aes(label = chart_label), position = position_stack(vjust = 0.5), size = 3.5) +
+  scale_fill_brewer(palette = "Set2") +
+  labs(title = "Gender composition of the respondents", fill = "Gender") +
+  theme_void() +
+  theme(legend.position = "none")
+```
+
+## 0.6 Simple chart: English proficiency (bar chart)
+
+This chart counts how many students selected each English-proficiency level. Taller bars mean more students selected that level.
+
+```{r simple-proficiency-bar, fig.height=4.8}
+proficiency_bar_data <- profile %>%
+  dplyr::mutate(proficiency = stringr::str_squish(as.character(proficiency))) %>%
+  dplyr::filter(!is.na(proficiency), proficiency != "") %>%
+  dplyr::count(proficiency, name = "respondents")
+
+ggplot(proficiency_bar_data, aes(x = proficiency, y = respondents, fill = proficiency)) +
+  geom_col(width = 0.62, show.legend = FALSE) +
+  geom_text(aes(label = respondents), vjust = -0.35, size = 3.5) +
+  scale_y_continuous(expand = expansion(mult = c(0, 0.15))) +
+  scale_fill_brewer(palette = "Set2") +
+  labs(
+    title = "Number of respondents by English proficiency",
+    x = "Self-rated English proficiency", y = "Number of respondents"
+  ) +
+  theme(panel.grid.major.x = element_blank())
+```
+
+## 0.7 Simple chart: overall anxiety levels (pie chart)
+
+For an easy summary, each respondent is placed into one descriptive anxiety group using their average score across the 33 items: below 2.5 = lower, 2.5 to below 3.5 = moderate, and 3.5 or above = higher. These are reporting groups created for this chart, not clinical categories or validated cut-offs.
+
+```{r simple-anxiety-level-pie, fig.height=5.5, fig.width=7}
+anxiety_level_pie_data <- respondent_scores %>%
+  dplyr::filter(!is.na(overall_anxiety)) %>%
+  dplyr::mutate(
+    anxiety_level = dplyr::case_when(
+      overall_anxiety < 2.5 ~ "Lower anxiety (below 2.5)",
+      overall_anxiety < 3.5 ~ "Moderate anxiety (2.5 to below 3.5)",
+      TRUE ~ "Higher anxiety (3.5 or above)"
+    )
+  ) %>%
+  dplyr::count(anxiety_level, name = "respondents") %>%
+  dplyr::mutate(
+    anxiety_level = factor(
+      anxiety_level,
+      levels = c("Lower anxiety (below 2.5)", "Moderate anxiety (2.5 to below 3.5)", "Higher anxiety (3.5 or above)")
+    ),
+    percentage = 100 * respondents / sum(respondents),
+    chart_label = paste0(as.character(anxiety_level), "\n", respondents, " (", round(percentage, 1), "%)")
+  )
+
+ggplot(anxiety_level_pie_data, aes(x = "", y = respondents, fill = anxiety_level)) +
+  geom_col(width = 1, colour = "white", linewidth = 1) +
+  coord_polar(theta = "y") +
+  geom_text(aes(label = chart_label), position = position_stack(vjust = 0.5), size = 3.1) +
+  scale_fill_brewer(palette = "Set2") +
+  labs(title = "Respondents grouped by overall anxiety score", fill = "Anxiety level") +
+  theme_void() +
+  theme(legend.position = "None")
+```
+
+## 0.8 Simple chart: histogram of the three domain scores
+
+A histogram groups scores into intervals. It helps show where students' linguistic, psychological, and classroom-related scores are concentrated.
+
+```{r simple-domain-histograms, fig.height=5.8}
+ggplot(respondent_domains, aes(x = domain_score)) +
+  geom_histogram(binwidth = 0.25, boundary = 1, fill = "#6C94A8", colour = "white") +
+  facet_wrap(~ domain, ncol = 1) +
+  scale_x_continuous(limits = c(1, 5), breaks = seq(1, 5, 0.5)) +
+  labs(
+    title = "Distribution of scores in each anxiety domain",
+    subtitle = "Each bar shows how many respondents fall within a score interval",
+    x = "Mean domain score (1 = lower anxiety; 5 = higher anxiety)",
+    y = "Number of respondents"
+  )
+```
+
+# Question 1 — Major perceived sources of English-speaking anxiety
+
+The analysis uses two complementary views: the ranked anxiety statements and the themes identified in the written responses. Agreement on positively worded anxiety statements is treated as higher anxiety; positively phrased comfort statements are reverse-coded.
+
+## 1.1 Highest-scoring anxiety statements
+
+```{r q1-item-ranking}
+top_items <- item_summary %>%
+  dplyr::arrange(dplyr::desc(mean_anxiety)) %>%
+  dplyr::slice_head(n = 12) %>%
+  dplyr::transmute(
+    `Item` = item_no,
+    `Statement` = item_text,
+    `Mean anxiety score` = round(mean_anxiety, 2),
+    `Median` = round(median_anxiety, 1),
+    `High-anxiety responses (4–5)` = paste0(round(high_anxiety_pct, 1), "%"),
+    `Valid responses` = n_valid
+  )
+knitr::kable(top_items, caption = "Twelve highest-scoring anxiety statements", align = c("r", "l", "r", "r", "r", "r"))
+```
+
+The highest-scoring item was **`r item_summary %>% dplyr::slice_max(mean_anxiety, n = 1, with_ties = FALSE) %>% dplyr::pull(item_text)`**, with a mean anxiety score of **`r round(max(item_summary$mean_anxiety, na.rm = TRUE), 2)`** out of 5. The proportion scoring 4 or 5 on that item was **`r round(item_summary$high_anxiety_pct[which.max(item_summary$mean_anxiety)], 1)`%**.
+
+## 1.2 Diverging Likert distribution across all 33 statements
+
+The figure places lower-anxiety responses to the left and higher-anxiety responses to the right. Neutral responses are centred. This makes it possible to compare the response pattern for every statement rather than relying only on an average score.
+
+```{r q1-diverging-likert, fig.height=13, fig.width=11}
+diverging_data <- likert_long %>%
+  dplyr::filter(!is.na(anxiety_score)) %>%
+  dplyr::count(item_no, item_short, anxiety_score, name = "n") %>%
+  dplyr::group_by(item_no) %>%
+  dplyr::mutate(pct = 100 * n / sum(n)) %>%
+  dplyr::ungroup()
+
+likert_bounds <- diverging_data %>%
+  dplyr::group_by(item_no) %>%
+  dplyr::summarise(
+    p1 = sum(pct[anxiety_score == 1]),
+    p2 = sum(pct[anxiety_score == 2]),
+    p3 = sum(pct[anxiety_score == 3]),
+    p4 = sum(pct[anxiety_score == 4]),
+    p5 = sum(pct[anxiety_score == 5]),
+    .groups = "drop"
+  )
+
+item_order <- item_summary %>%
+  dplyr::arrange(mean_anxiety) %>%
+  dplyr::pull(item_short)
+
+diverging_data <- diverging_data %>%
+  dplyr::left_join(likert_bounds, by = "item_no") %>%
+  dplyr::mutate(
+    xmin = dplyr::case_when(
+      anxiety_score == 1 ~ -(p1 + p2),
+      anxiety_score == 2 ~ -p2,
+      anxiety_score == 3 ~ -p3 / 2,
+      anxiety_score == 4 ~ p3 / 2,
+      anxiety_score == 5 ~ p3 / 2 + p4
+    ),
+    xmax = dplyr::case_when(
+      anxiety_score == 1 ~ -p2,
+      anxiety_score == 2 ~ 0,
+      anxiety_score == 3 ~ p3 / 2,
+      anxiety_score == 4 ~ p3 / 2 + p4,
+      anxiety_score == 5 ~ p3 / 2 + p4 + p5
+    ),
+    anxiety_label = factor(anxiety_score, levels = 1:5, labels = likert_levels),
+    item_short = factor(item_short, levels = item_order)
+  ) %>%
+  dplyr::mutate(y_position = as.numeric(item_short))
+
+ggplot(diverging_data) +
+  geom_rect(
+    aes(xmin = xmin, xmax = xmax, ymin = y_position - 0.42, ymax = y_position + 0.42, fill = anxiety_label),
+    colour = "white", linewidth = 0.15
+  ) +
+  geom_vline(xintercept = 0, colour = "grey25", linewidth = 0.45) +
+  scale_y_continuous(
+    breaks = seq_along(levels(diverging_data$item_short)),
+    labels = levels(diverging_data$item_short),
+    expand = expansion(add = 0.6)
+  ) +
+  scale_x_continuous(
+    limits = c(-100, 100),
+    breaks = seq(-100, 100, by = 25),
+    labels = function(x) ifelse(x < 0, paste0(abs(x), "% low"), ifelse(x > 0, paste0(x, "% high"), "0"))
+  ) +
+  scale_fill_manual(
+    values = c(
+      "Strongly disagree" = "#2166AC",
+      "Disagree" = "#67A9CF",
+      "Neutral" = "#F7F7F7",
+      "Agree" = "#EF8A62",
+      "Strongly agree" = "#B2182B"
+    ),
+    drop = FALSE
+  ) +
+  labs(
+    title = "Response distribution across the 33 anxiety statements",
+    subtitle = "All items are oriented so that stronger agreement on the anxiety-scored item indicates greater anxiety",
+    x = "Lower-anxiety responses (left) / Higher-anxiety responses (right)",
+    y = NULL,
+    fill = "Anxiety-oriented response"
+  ) +
+  theme(
+    axis.text.y = element_text(size = 7.2),
+    axis.text.x = element_text(size = 8),
+    panel.grid = element_blank()
+  )
+```
+
+## 1.3 Sources mentioned in the open-ended responses
+
+The text response asks about both what makes a student nervous and what makes the student more comfortable. The source themes below are therefore **mentions in the combined answer**, not a forced single-choice ranking. Percentages can add to more than 100% because one response can mention several themes.
+
+```{r q1-open-response-themes, fig.height=6.5}
+source_plot_data <- source_summary %>%
+  dplyr::filter(code_key != "explicit_no_anxiety", n > 0) %>%
+  dplyr::mutate(theme = forcats::fct_reorder(theme, n))
+
+ggplot(source_plot_data, aes(x = n, y = theme)) +
+  geom_segment(aes(x = 0, xend = n, yend = theme), colour = "#9AA7B2", linewidth = 1.1) +
+  geom_point(size = 3.4, colour = "#B24A3A") +
+  geom_text(aes(label = paste0(n, "  (", round(pct, 1), "%)")), hjust = -0.12, size = 3) +
+  scale_x_continuous(expand = expansion(mult = c(0, 0.22)), breaks = scales::pretty_breaks()) +
+  labs(
+    title = "Themes identified in students' descriptions of anxiety sources",
+    subtitle = paste0("Keyword-based first-pass coding; denominator = ", n_informative_text, " informative written responses"),
+    x = "Responses mentioning each theme", y = NULL
+  ) +
+  theme(panel.grid.major.y = element_blank())
+```
+
+The most frequently coded written-response source theme was **`r source_summary %>% dplyr::filter(code_key != "explicit_no_anxiety") %>% dplyr::slice_max(n, n = 1, with_ties = FALSE) %>% dplyr::pull(theme)`**. This is a multi-label text-coding result, so it indicates a theme mentioned in responses rather than the proportion of students selecting it as their single main cause.
+
+
+
+## 1.4 Item means with 95% confidence intervals
+
+This ranked interval plot adds uncertainty around each statement's mean score. It is more informative than a ranking of means alone because overlapping intervals suggest that small differences in item means should be interpreted cautiously.
+
+```{r q1-item-mean-confidence-intervals, fig.height=10.5, fig.width=10.5}
+item_ci_data <- likert_long %>%
+  dplyr::group_by(item_no, item_short, domain) %>%
+  dplyr::summarise(
+    n = sum(!is.na(anxiety_score)),
+    mean_score = mean(anxiety_score, na.rm = TRUE),
+    sd_score = stats::sd(anxiety_score, na.rm = TRUE),
+    se_score = sd_score / sqrt(pmax(n, 1)),
+    ci_lower = mean_score - stats::qt(0.975, df = pmax(n - 1, 1)) * se_score,
+    ci_upper = mean_score + stats::qt(0.975, df = pmax(n - 1, 1)) * se_score,
+    .groups = "drop"
+  ) %>%
+  dplyr::mutate(item_short = forcats::fct_reorder(item_short, mean_score))
+
+ggplot(item_ci_data, aes(x = mean_score, y = item_short, colour = domain)) +
+  geom_vline(xintercept = 3, linetype = "dashed", colour = "grey45") +
+  geom_segment(aes(x = ci_lower, xend = ci_upper, yend = item_short), linewidth = 0.85, alpha = 0.8) +
+  geom_point(size = 2.6) +
+  scale_x_continuous(limits = c(1, 5), breaks = 1:5) +
+  labs(
+    title = "Mean anxiety score and 95% confidence interval for every item",
+    subtitle = "Intervals use respondent-level t confidence intervals; items are ordered by their mean score",
+    x = "Mean anxiety score (1–5)", y = NULL, colour = "Working domain"
+  ) +
+  theme(axis.text.y = element_text(size = 7.3), panel.grid.major.y = element_blank())
+```
+
+## 1.5 Five-category response heatmap for all anxiety statements
+
+The heatmap shows the percentage of respondents in each anxiety-oriented response category for every statement. This reveals whether a similar mean score comes from a balanced distribution or from a strong concentration at one end of the scale.
+
+```{r q1-likert-percentage-heatmap, fig.height=11.5, fig.width=10.5}
+item_likert_heatmap <- likert_long %>%
+  dplyr::filter(!is.na(anxiety_label)) %>%
+  dplyr::count(item_no, item_short, anxiety_label, name = "n") %>%
+  dplyr::group_by(item_no, item_short) %>%
+  dplyr::mutate(pct = 100 * n / sum(n)) %>%
+  dplyr::ungroup() %>%
+  dplyr::mutate(item_short = forcats::fct_reorder(item_short, item_no))
+
+ggplot(item_likert_heatmap, aes(x = anxiety_label, y = item_short, fill = pct)) +
+  geom_tile(colour = "white", linewidth = 0.45) +
+  geom_text(aes(label = ifelse(pct >= 5, paste0(round(pct), "%"), "")), size = 2.5) +
+  scale_fill_gradient(low = "#F4F6F8", high = "#2F6F8F", name = "Respondents") +
+  scale_y_discrete(limits = rev) +
+  labs(
+    title = "Response composition by anxiety statement",
+    subtitle = "Percentages are calculated separately for each item; reverse-coded statements are displayed in anxiety-oriented order",
+    x = "Anxiety-oriented response category", y = NULL
+  ) +
+  theme(axis.text.y = element_text(size = 7.2), axis.text.x = element_text(angle = 20, hjust = 1), panel.grid = element_blank())
+```
+
+## 1.6 Mean anxiety versus proportion reporting high anxiety
+
+The scatter plot compares two complementary item summaries: the mean Likert score and the percentage of respondents choosing an anxiety-oriented score of 4 or 5. Bubble size shows the number of valid responses; the labelled points identify the six highest-mean statements.
+
+```{r q1-mean-vs-high-anxiety, fig.height=6.5}
+item_scatter_data <- item_summary %>%
+  dplyr::mutate(item_label = paste0("Q", item_no))
+item_scatter_labels <- item_scatter_data %>%
+  dplyr::slice_max(mean_anxiety, n = 6, with_ties = FALSE)
+
+ggplot(item_scatter_data, aes(x = mean_anxiety, y = high_anxiety_pct, colour = domain, size = n_valid)) +
+  geom_smooth(
+    data = item_scatter_data,
+    mapping = aes(x = mean_anxiety, y = high_anxiety_pct),
+    method = "lm", se = TRUE, colour = "grey45", linewidth = 0.8,
+    linetype = "dashed", inherit.aes = FALSE
+  ) +
+  geom_point(alpha = 0.82) +
+  geom_text(data = item_scatter_labels, aes(label = item_label), nudge_y = 2.2, size = 3, show.legend = FALSE) +
+  scale_x_continuous(limits = c(1, 5), breaks = 1:5) +
+  scale_y_continuous(labels = function(x) paste0(x, "%")) +
+  scale_size(range = c(2.5, 6), guide = "none") +
+  labs(
+    title = "Item mean scores compared with high-anxiety response rates",
+    subtitle = "High anxiety = anxiety-oriented response score of 4 or 5; labels identify the six highest mean scores",
+    x = "Mean anxiety score", y = "High-anxiety responses", colour = "Working domain"
+  )
+```
+
+## 1.7 Hierarchically ordered correlation heatmap of the 33 items
+
+This exploratory heatmap uses Spearman correlations between the anxiety-oriented item scores. Hierarchical clustering orders items with more similar response patterns nearer to one another. The clusters are descriptive and should not be treated as validated factors.
+
+```{r q1-item-correlation-cluster, fig.height=11, fig.width=11}
+item_wide_for_cor <- likert_long %>%
+  dplyr::select(respondent_id, item_no, anxiety_score) %>%
+  tidyr::pivot_wider(names_from = item_no, values_from = anxiety_score, names_prefix = "Q")
+item_score_columns <- paste0("Q", 1:33)
+item_correlation_matrix <- stats::cor(
+  as.matrix(item_wide_for_cor %>% dplyr::select(dplyr::all_of(item_score_columns))),
+  use = "pairwise.complete.obs",
+  method = "spearman"
+)
+item_correlation_for_cluster <- item_correlation_matrix
+item_correlation_for_cluster[is.na(item_correlation_for_cluster)] <- 0
+diag(item_correlation_for_cluster) <- 1
+item_cluster <- stats::hclust(stats::as.dist(1 - abs(item_correlation_for_cluster)), method = "average")
+item_cluster_order <- item_cluster$labels[item_cluster$order]
+diag(item_correlation_matrix) <- NA_real_
+item_correlation_long <- as.data.frame(as.table(item_correlation_matrix)) %>%
+  dplyr::rename(item_x = Var2, item_y = Var1, rho = Freq) %>%
+  dplyr::mutate(
+    item_x = factor(item_x, levels = item_cluster_order),
+    item_y = factor(item_y, levels = item_cluster_order)
+  )
+
+ggplot(item_correlation_long, aes(x = item_x, y = item_y, fill = rho)) +
+  geom_tile(colour = "white", linewidth = 0.12) +
+  scale_fill_gradient2(low = "#2C7BB6", mid = "white", high = "#B2182B", midpoint = 0, limits = c(-1, 1), na.value = "grey90") +
+  labs(
+    title = "Spearman correlation structure across the 33 anxiety items",
+    subtitle = "Items are ordered by hierarchical clustering of absolute correlations; diagonal cells are hidden",
+    x = "Survey item", y = "Survey item", fill = "Spearman rho"
+  ) +
+  theme(axis.text.x = element_text(angle = 90, hjust = 1, vjust = 0.5, size = 6.5), axis.text.y = element_text(size = 6.5), panel.grid = element_blank())
+```
+
+## 1.8 Number of distinct anxiety-source themes mentioned per response
+
+Because the open-ended question permits several themes in one answer, this plot shows how many different source themes were detected within each informative response. It complements the individual theme frequencies by showing the breadth of source descriptions.
+
+```{r q1-source-theme-count, fig.height=4.8}
+source_code_columns <- paste0("src_", names(source_patterns)[names(source_patterns) != "explicit_no_anxiety"])
+source_theme_counts <- coded_responses %>%
+  dplyr::filter(is_informative) %>%
+  dplyr::mutate(number_of_source_themes = rowSums(dplyr::across(dplyr::all_of(source_code_columns)))) %>%
+  dplyr::count(number_of_source_themes, name = "respondents")
+
+ggplot(source_theme_counts, aes(x = factor(number_of_source_themes), y = respondents)) +
+  geom_col(fill = "#A85B4A", width = 0.68) +
+  geom_text(aes(label = respondents), vjust = -0.35, size = 3.2) +
+  scale_y_continuous(expand = expansion(mult = c(0, 0.16))) +
+  labs(
+    title = "How many anxiety-source themes were detected in each written response?",
+    subtitle = "Only informative open-ended responses are included; a response can receive multiple codes",
+    x = "Number of source themes detected", y = "Number of respondents"
+  ) +
+  theme(panel.grid.major.x = element_blank())
+```
+
+
+## 1.9 Simple chart: ten highest-anxiety statements (bar chart)
+
+This is a straightforward ranking. Longer bars indicate statements with a higher average anxiety score. The score runs from 1 (lower anxiety) to 5 (higher anxiety).
+
+```{r simple-q1-top-items-bar, fig.height=7.5}
+simple_top_items <- item_summary %>%
+  dplyr::slice_max(order_by = mean_anxiety, n = 10, with_ties = FALSE) %>%
+  dplyr::mutate(
+    item_label = stringr::str_trunc(item_text, 78),
+    item_label = forcats::fct_reorder(item_label, mean_anxiety)
+  )
+
+ggplot(simple_top_items, aes(x = mean_anxiety, y = item_label)) +
+  geom_col(fill = "#4C7894", width = 0.68) +
+  geom_text(aes(label = sprintf("%.2f", mean_anxiety)), hjust = -0.15, size = 3.2) +
+  scale_x_continuous(limits = c(1, 5.35), breaks = 1:5) +
+  labs(
+    title = "Ten statements with the highest average anxiety scores",
+    x = "Average anxiety score (1–5)", y = NULL
+  ) +
+  theme(panel.grid.major.y = element_blank())
+```
+
+## 1.10 Simple chart: anxiety sources in written answers (bar chart)
+
+The bars show how many informative written answers contained each source theme. A student could mention more than one source, so percentages can add up to more than 100%.
+
+```{r simple-q1-source-bar, fig.height=6}
+simple_source_data <- source_summary %>%
+  dplyr::filter(code_key != "explicit_no_anxiety", n > 0) %>%
+  dplyr::mutate(theme = forcats::fct_reorder(theme, n))
+
+ggplot(simple_source_data, aes(x = n, y = theme)) +
+  geom_col(fill = "#A85B4A", width = 0.68) +
+  geom_text(aes(label = paste0(n, " (", round(pct, 1), "%)")), hjust = -0.12, size = 3.1) +
+  scale_x_continuous(expand = expansion(mult = c(0, 0.22))) +
+  labs(
+    title = "Most frequently mentioned anxiety sources",
+    subtitle = "Keyword-based first-pass coding of informative written responses",
+    x = "Number of responses mentioning the theme", y = NULL
+  ) +
+  theme(panel.grid.major.y = element_blank())
+```
+
+## 1.11 Simple chart: word cloud of students' written answers
+
+Larger words appear more often in the written answers. The question combines anxiety triggers and things that make students more comfortable, so this word cloud represents both parts of the question. It is a quick visual summary, not a substitute for reading and coding the original answers.
+
+```{r simple-q1-word-cloud, fig.height=7.5, fig.width=9}
+word_tokens <- responses %>%
+  dplyr::filter(is_informative) %>%
+  dplyr::pull(response_clean) %>%
+  stringr::str_to_lower() %>%
+  stringr::str_extract_all("[a-z']{3,}") %>%
+  unlist(use.names = FALSE)
+
+simple_stopwords <- c(
+  "the", "and", "for", "that", "with", "you", "your", "are", "was", "were",
+  "when", "what", "how", "why", "who", "from", "have", "has", "had", "not",
+  "but", "can", "could", "would", "should", "will", "just", "very", "also",
+  "all", "any", "one", "our", "their", "them", "they", "this", "these", "those",
+  "there", "then", "than", "because", "about", "into", "out", "get", "got",
+  "make", "makes", "feel", "feels", "feeling", "more", "most", "much", "some",
+  "something", "anything", "thing", "things", "student", "students", "class", "classes",
+  "english", "speak", "speaking", "people", "person", "like", "know", "think", "think"
+)
+
+word_frequency <- tibble::tibble(word = word_tokens) %>%
+  dplyr::filter(!word %in% simple_stopwords, nchar(word) >= 3) %>%
+  dplyr::count(word, sort = TRUE) %>%
+  dplyr::slice_head(n = 70)
+
+if (nrow(word_frequency) > 0) {
+  set.seed(123)
+  wordcloud::wordcloud(
+    words = word_frequency$word,
+    freq = word_frequency$n,
+    max.words = 70,
+    random.order = FALSE,
+    rot.per = 0.12,
+    scale = c(3.2, 0.65),
+    colors = RColorBrewer::brewer.pal(8, "Dark2")
+  )
+} else {
+  plot.new()
+  text(0.5, 0.5, "No words available for the word cloud")
+}
+```
+
+# Question 2 — Linguistic, psychological, and classroom-related factors
+
+For this exploratory comparison, items were grouped by their content. Linguistic/comprehension items focus on understanding, vocabulary/rules, and processing English. Psychological/self-perception items focus on confidence, worry, self-comparison, and emotional reactions. Classroom/interactional items focus on being called on, speaking without preparation, teacher correction, volunteering, and peer reactions.
+
+These groups help organise the descriptive analysis, but they are **not empirically derived factors**. A confirmatory claim about latent factors would require a separately justified psychometric analysis and appropriate validation.
+
+## 2.1 Item allocation across the working domains
+
+The following allocation makes the researcher-defined grouping transparent. Each item is assigned to one working domain for the descriptive comparison.
+
+```{r q2-domain-item-map}
+domain_item_map <- item_info %>%
+  dplyr::group_by(domain) %>%
+  dplyr::summarise(
+    `Number of items` = dplyr::n(),
+    `Item numbers` = paste(item_no, collapse = ", "),
+    .groups = "drop"
+  )
+knitr::kable(domain_item_map, caption = "Researcher-defined item allocation")
+```
+
+## 2.2 Domain-level anxiety scores with bootstrap confidence intervals
+
+```{r q2-domain-estimates}
+bootstrap_mean_ci <- function(x, B = 1500) {
+  x <- x[!is.na(x)]
+  if (length(x) < 2) return(c(lower = NA_real_, upper = NA_real_))
+  boot_means <- replicate(B, mean(sample(x, size = length(x), replace = TRUE)))
+  stats::quantile(boot_means, probs = c(0.025, 0.975), names = FALSE, na.rm = TRUE) %>%
+    stats::setNames(c("lower", "upper"))
+}
+
+ domain_summary <- respondent_domains %>%
+  dplyr::group_by(domain) %>%
+  dplyr::group_modify(~ {
+    x <- .x$domain_score
+    ci <- bootstrap_mean_ci(x)
+    tibble::tibble(
+      n = sum(!is.na(x)),
+      mean_score = mean(x, na.rm = TRUE),
+      median_score = median(x, na.rm = TRUE),
+      lower = unname(ci["lower"]),
+      upper = unname(ci["upper"])
+    )
+  }) %>%
+  dplyr::ungroup() %>%
+  dplyr::mutate(
+    domain = factor(
+      domain,
+      levels = c("Linguistic / comprehension", "Psychological / self-perception", "Classroom / interactional")
+    )
+  ) %>%
+  dplyr::arrange(domain)
+
+knitr::kable(
+  domain_summary %>% dplyr::mutate(dplyr::across(c(mean_score, median_score, lower, upper), ~ round(.x, 2))),
+  caption = "Descriptive anxiety scores by working content domain",
+  col.names = c("Domain", "N", "Mean", "Median", "95% CI lower", "95% CI upper")
+)
+```
+
+## 2.3 Domain comparison with uncertainty intervals
+
+```{r q2-domain-visual, fig.height=5.5}
+ggplot(domain_summary, aes(x = mean_score, y = domain, colour = domain)) +
+  geom_vline(xintercept = 3, linetype = "dashed", colour = "grey45") +
+  geom_segment(aes(x = lower, xend = upper, yend = domain), linewidth = 1.3, colour = "#56788C") +
+  geom_point(size = 3.6, colour = "#A33D32") +
+  geom_text(aes(label = sprintf("%.2f", mean_score)), nudge_y = 0.22, colour = "grey20", size = 3.2) +
+  scale_x_continuous(limits = c(1, 5), breaks = 1:5) +
+  scale_colour_discrete(guide = "none") +
+  labs(
+    title = "Average anxiety across the three working domains",
+    subtitle = "Points are means; horizontal bars are respondent-level bootstrap 95% confidence intervals; dashed line = neutral midpoint (3)",
+    x = "Mean anxiety score (1 = lower anxiety; 5 = higher anxiety)", y = NULL
+  ) +
+  theme(panel.grid.major.y = element_blank())
+```
+
+Under the working item allocation, the highest mean domain score was **`r domain_summary %>% dplyr::slice_max(mean_score, n = 1, with_ties = FALSE) %>% dplyr::pull(domain)`** (mean = **`r round(max(domain_summary$mean_score, na.rm = TRUE), 2)`**). Interpret this as a descriptive comparison under the stated item grouping, not as evidence of a validated latent factor.
+
+## 2.4 Anxiety distribution by proficiency and duration of English learning
+
+This plot explores whether the overall anxiety score varies across self-rated English proficiency and reported years of learning English. The groups are descriptive; differences should not be interpreted as causal effects.
+
+```{r q2-proficiency-exposure-visual, fig.height=7}
+plot_scores <- respondent_scores %>%
+  dplyr::filter(!is.na(proficiency), !is.na(years_learning), !is.na(overall_anxiety))
+
+ggplot(plot_scores, aes(x = proficiency, y = overall_anxiety, fill = proficiency)) +
+  geom_violin(trim = FALSE, alpha = 0.35, colour = NA) +
+  geom_boxplot(width = 0.16, outlier.shape = NA, alpha = 0.75, colour = "grey25") +
+  geom_jitter(width = 0.08, height = 0, alpha = 0.35, size = 1.4, colour = "grey20") +
+  facet_wrap(~ years_learning, nrow = 1) +
+  scale_y_continuous(limits = c(1, 5), breaks = 1:5) +
+  scale_fill_manual(
+    values = c("Basic" = "#6C9E7A", "Intermediate" = "#D5A84B", "Advanced" = "#5B83A6"),
+    guide = "none"
+  ) +
+  labs(
+    title = "Overall anxiety score by English proficiency and learning experience",
+    subtitle = "Violin = distribution; box = median and interquartile range; dots = individual respondents",
+    x = "Self-rated English proficiency", y = "Overall anxiety score (1–5)"
+  ) +
+  theme(panel.grid.major.x = element_blank())
+```
+
+## 2.5 Domain scores across proficiency groups
+
+```{r q2-domain-proficiency-heatmap, fig.height=4.8}
+domain_profile <- respondent_domains %>%
+  dplyr::left_join(profile %>% dplyr::select(respondent_id, proficiency), by = "respondent_id") %>%
+  dplyr::filter(!is.na(proficiency)) %>%
+  dplyr::group_by(domain, proficiency) %>%
+  dplyr::summarise(
+    mean_score = mean(domain_score, na.rm = TRUE),
+    n = sum(!is.na(domain_score)),
+    .groups = "drop"
+  )
+
+ggplot(domain_profile, aes(x = proficiency, y = domain, fill = mean_score)) +
+  geom_tile(colour = "white", linewidth = 1.2) +
+  geom_text(aes(label = paste0(sprintf("%.2f", mean_score), "\n(n=", n, ")")), size = 3.1, lineheight = 0.95) +
+  scale_fill_gradient2(low = "#2C7BB6", mid = "#FFFFBF", high = "#D7191C", midpoint = 3, limits = c(1, 5)) +
+  labs(
+    title = "Domain-level anxiety by self-rated English proficiency",
+    subtitle = "Cell values are mean domain scores; higher values indicate greater anxiety",
+    x = "Self-rated proficiency", y = NULL, fill = "Mean anxiety"
+  )
+```
+
+
+
+## 2.6 Respondent-level profile across the three working domains
+
+The slope chart connects each respondent's mean score across the three content domains. The thick line and points show the sample mean for each domain, while the thin lines show individual respondent profiles. This makes within-person differences visible rather than comparing only independent group averages.
+
+```{r q2-domain-slope-profile, fig.height=6.2}
+domain_slope_data <- respondent_domains %>%
+  dplyr::filter(!is.na(domain_score)) %>%
+  dplyr::mutate(
+    domain = factor(domain, levels = c(
+      "Linguistic / comprehension",
+      "Psychological / self-perception",
+      "Classroom / interactional"
+    ))
+  )
+domain_slope_means <- domain_slope_data %>%
+  dplyr::group_by(domain) %>%
+  dplyr::summarise(mean_score = mean(domain_score, na.rm = TRUE), .groups = "drop")
+
+ggplot(domain_slope_data, aes(x = domain, y = domain_score, group = respondent_id)) +
+  geom_line(colour = "grey55", alpha = 0.18, linewidth = 0.45) +
+  geom_line(
+    data = domain_slope_means,
+    mapping = aes(x = domain, y = mean_score, group = 1),
+    colour = "#A34236", linewidth = 1.5, inherit.aes = FALSE
+  ) +
+  geom_point(
+    data = domain_slope_means,
+    mapping = aes(x = domain, y = mean_score),
+    colour = "#A34236", size = 3.2, inherit.aes = FALSE
+  ) +
+  geom_text(
+    data = domain_slope_means,
+    mapping = aes(x = domain, y = mean_score, label = sprintf("%.2f", mean_score)),
+    vjust = -1.0, colour = "#7B2F28", fontface = "bold", size = 3.3, inherit.aes = FALSE
+  ) +
+  scale_y_continuous(limits = c(1, 5), breaks = 1:5) +
+  labs(
+    title = "Within-respondent anxiety profiles across the three working domains",
+    subtitle = "Thin lines = individual respondents; thick red line = sample mean profile",
+    x = NULL, y = "Mean domain anxiety score"
+  ) +
+  theme(axis.text.x = element_text(size = 8), panel.grid.major.x = element_blank())
+```
+
+## 2.7 Domain scores by gender
+
+This faceted distribution plot explores whether the three domain scores have different distributions across the gender categories recorded in the survey. It is descriptive and should not be interpreted as evidence that gender causes anxiety.
+
+```{r q2-domain-by-gender, fig.height=6.5}
+domain_gender_data <- respondent_domains %>%
+  dplyr::left_join(profile %>% dplyr::select(respondent_id, gender), by = "respondent_id") %>%
+  dplyr::filter(!is.na(gender), gender != "", !is.na(domain_score))
+
+ggplot(domain_gender_data, aes(x = gender, y = domain_score, fill = gender)) +
+  geom_violin(trim = FALSE, alpha = 0.35, colour = NA) +
+  geom_boxplot(width = 0.18, outlier.shape = NA, alpha = 0.8, colour = "grey25") +
+  geom_jitter(width = 0.08, alpha = 0.25, size = 1.1, colour = "grey20") +
+  facet_wrap(~ domain, nrow = 1) +
+  scale_y_continuous(limits = c(1, 5), breaks = 1:5) +
+  labs(
+    title = "Working-domain anxiety distributions by gender",
+    subtitle = "Individual observations are shown; inspect group sizes before comparing distributions",
+    x = "Gender recorded in the survey", y = "Mean domain anxiety score", fill = "Gender"
+  ) +
+  theme(legend.position = "none", axis.text.x = element_text(angle = 15, hjust = 1), panel.grid.major.x = element_blank())
+```
+
+## 2.8 Overall anxiety by current semester
+
+The plot checks whether the sample's overall anxiety distribution varies across reported semesters. It is a cross-sectional comparison, not a measure of how anxiety changes as the same students progress through university.
+
+```{r q2-anxiety-by-semester, fig.height=5.8}
+semester_anxiety <- respondent_scores %>%
+  dplyr::mutate(semester_number = readr::parse_number(as.character(semester))) %>%
+  dplyr::filter(!is.na(semester_number), !is.na(overall_anxiety)) %>%
+  dplyr::mutate(semester_group = factor(semester_number, levels = sort(unique(semester_number))))
+
+ggplot(semester_anxiety, aes(x = semester_group, y = overall_anxiety, fill = semester_group)) +
+  geom_violin(trim = FALSE, alpha = 0.38, colour = NA) +
+  geom_boxplot(width = 0.18, outlier.shape = NA, alpha = 0.8, colour = "grey25") +
+  geom_jitter(width = 0.08, alpha = 0.28, size = 1.1, colour = "grey20") +
+  scale_y_continuous(limits = c(1, 5), breaks = 1:5) +
+  labs(
+    title = "Overall anxiety distribution by current semester",
+    subtitle = "Each point represents one respondent; semester groups are based on the recorded survey value",
+    x = "Current semester", y = "Overall anxiety score"
+  ) +
+  theme(legend.position = "none", panel.grid.major.x = element_blank())
+```
+
+## 2.9 Correlation between the three working-domain scores
+
+The correlation heatmap summarises whether respondents who report higher anxiety in one working domain also tend to report higher anxiety in another. The correlations are based on respondent-level domain means and do not validate the domain definitions.
+
+```{r q2-domain-correlation-heatmap, fig.height=4.8}
+domain_correlation_wide <- respondent_domains %>%
+  dplyr::mutate(domain_code = dplyr::recode(
+    as.character(domain),
+    "Linguistic / comprehension" = "Linguistic",
+    "Psychological / self-perception" = "Psychological",
+    "Classroom / interactional" = "Classroom"
+  )) %>%
+  dplyr::select(respondent_id, domain_code, domain_score) %>%
+  tidyr::pivot_wider(names_from = domain_code, values_from = domain_score)
+domain_code_order <- c("Linguistic", "Psychological", "Classroom")
+domain_correlation_matrix <- stats::cor(
+  as.matrix(domain_correlation_wide %>% dplyr::select(dplyr::all_of(domain_code_order))),
+  use = "pairwise.complete.obs", method = "spearman"
+)
+domain_correlation_long <- as.data.frame(as.table(domain_correlation_matrix)) %>%
+  dplyr::rename(domain_x = Var2, domain_y = Var1, rho = Freq)
+
+ggplot(domain_correlation_long, aes(x = domain_x, y = domain_y, fill = rho)) +
+  geom_tile(colour = "white", linewidth = 1) +
+  geom_text(aes(label = sprintf("%.2f", rho)), fontface = "bold", size = 4) +
+  scale_fill_gradient2(low = "#2C7BB6", mid = "white", high = "#B2182B", midpoint = 0, limits = c(-1, 1)) +
+  labs(
+    title = "Spearman correlations between working-domain anxiety scores",
+    subtitle = "Respondent-level mean scores; correlations are descriptive",
+    x = NULL, y = NULL, fill = "Spearman rho"
+  ) +
+  theme(panel.grid = element_blank())
+```
+
+## 2.10 Domain scores by age group
+
+This view adds an age-group comparison at the domain level. It can help identify whether any observed age-group differences appear in all domains or are concentrated in one descriptive domain.
+
+```{r q2-domain-by-age-group, fig.height=6.5}
+domain_age_data <- respondent_domains %>%
+  dplyr::left_join(profile %>% dplyr::select(respondent_id, age_group), by = "respondent_id") %>%
+  dplyr::filter(!is.na(age_group), age_group != "", !is.na(domain_score)) %>%
+  dplyr::mutate(age_group = forcats::fct_infreq(as.factor(age_group)))
+
+ggplot(domain_age_data, aes(x = age_group, y = domain_score, fill = age_group)) +
+  geom_violin(trim = FALSE, alpha = 0.32, colour = NA) +
+  geom_boxplot(width = 0.16, outlier.shape = NA, alpha = 0.82, colour = "grey25") +
+  geom_jitter(width = 0.07, alpha = 0.22, size = 1.0, colour = "grey20") +
+  facet_wrap(~ domain, nrow = 1) +
+  scale_y_continuous(limits = c(1, 5), breaks = 1:5) +
+  labs(
+    title = "Domain-level anxiety distributions across age groups",
+    subtitle = "Group differences are descriptive and should be read alongside the number of respondents in each group",
+    x = "Age group", y = "Mean domain anxiety score"
+  ) +
+  theme(legend.position = "none", axis.text.x = element_text(angle = 15, hjust = 1), panel.grid.major.x = element_blank())
+```
+
+
+## 2.11 Simple chart: average anxiety by working domain (bar chart)
+
+This chart compares the average score for each of the three content-based domains. A higher bar means a higher average anxiety score. The three domains are researcher-defined groupings, not validated subscales.
+
+```{r simple-q2-domain-bar, fig.height=4.8}
+simple_domain_data <- domain_summary %>%
+  dplyr::mutate(domain = forcats::fct_reorder(domain, mean_score))
+
+ggplot(simple_domain_data, aes(x = mean_score, y = domain, fill = domain)) +
+  geom_col(width = 0.62, show.legend = FALSE) +
+  geom_text(aes(label = sprintf("%.2f", mean_score)), hjust = -0.18, size = 3.5) +
+  scale_x_continuous(limits = c(1, 5.35), breaks = 1:5) +
+  scale_fill_brewer(palette = "Set2") +
+  labs(
+    title = "Average anxiety score by domain",
+    x = "Average anxiety score (1–5)", y = NULL
+  ) +
+  theme(panel.grid.major.y = element_blank())
+```
+
+## 2.12 Simple chart: average anxiety by English proficiency (bar chart)
+
+Each bar represents the mean overall anxiety score for a proficiency group. The number above the bar is the group size. Group differences are descriptive and do not show that proficiency causes anxiety.
+
+```{r simple-q2-proficiency-mean-bar, fig.height=4.8}
+simple_proficiency_anxiety <- respondent_scores %>%
+  dplyr::filter(!is.na(proficiency), !is.na(overall_anxiety)) %>%
+  dplyr::group_by(proficiency) %>%
+  dplyr::summarise(
+    respondents = dplyr::n(),
+    mean_anxiety = mean(overall_anxiety, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+ggplot(simple_proficiency_anxiety, aes(x = proficiency, y = mean_anxiety, fill = proficiency)) +
+  geom_col(width = 0.62, show.legend = FALSE) +
+  geom_text(aes(label = paste0(sprintf("%.2f", mean_anxiety), "\n(n=", respondents, ")")), vjust = -0.25, size = 3.2) +
+  scale_y_continuous(limits = c(1, 5.6), breaks = 1:5) +
+  scale_fill_brewer(palette = "Set2") +
+  labs(
+    title = "Average overall anxiety by self-rated English proficiency",
+    x = "Self-rated proficiency", y = "Average overall anxiety score"
+  ) +
+  theme(panel.grid.major.x = element_blank())
+```
+
+## 2.13 Simple chart: average anxiety by semester (bar chart)
+
+This chart shows the average overall anxiety score for each semester category available in the survey. It is a comparison between different respondents, not a record of the same students over time.
+
+```{r simple-q2-semester-bar, fig.height=5}
+simple_semester_anxiety <- respondent_scores %>%
+  dplyr::mutate(semester_label = stringr::str_squish(as.character(semester))) %>%
+  dplyr::filter(!is.na(semester_label), semester_label != "", !is.na(overall_anxiety)) %>%
+  dplyr::group_by(semester_label) %>%
+  dplyr::summarise(
+    respondents = dplyr::n(),
+    mean_anxiety = mean(overall_anxiety, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  dplyr::mutate(semester_order = readr::parse_number(semester_label)) %>%
+  dplyr::arrange(semester_order, semester_label) %>%
+  dplyr::mutate(semester_label = factor(semester_label, levels = semester_label))
+
+ggplot(simple_semester_anxiety, aes(x = semester_label, y = mean_anxiety)) +
+  geom_col(fill = "#4C7894", width = 0.68) +
+  geom_text(aes(label = paste0(sprintf("%.2f", mean_anxiety), " (n=", respondents, ")")), vjust = -0.3, size = 3) +
+  scale_y_continuous(limits = c(1, 5.6), breaks = 1:5) +
+  labs(
+    title = "Average overall anxiety by current semester",
+    x = "Current semester", y = "Average overall anxiety score"
+  ) +
+  theme(panel.grid.major.x = element_blank())
+```
+
+# Question 3 — Coping strategies used by students
+
+The structured coping-strategy block is empty in this workbook. The analysis below therefore identifies coping strategies that students explicitly mention in the open-ended question. A strategy not mentioned in the written response should not be interpreted as a strategy the student never uses.
+
+## 3.1 Frequency of coping themes in written responses
+
+```{r q3-strategy-themes, fig.height=6.5}
+strategy_plot_data <- strategy_summary %>%
+  dplyr::filter(n > 0) %>%
+  dplyr::mutate(theme = forcats::fct_reorder(theme, n))
+
+ggplot(strategy_plot_data, aes(x = n, y = theme)) +
+  geom_segment(aes(x = 0, xend = n, yend = theme), colour = "#9AA7B2", linewidth = 1.1) +
+  geom_point(size = 3.4, colour = "#2D7D68") +
+  geom_text(aes(label = paste0(n, "  (", round(pct, 1), "%)")), hjust = -0.12, size = 3) +
+  scale_x_continuous(expand = expansion(mult = c(0, 0.22)), breaks = scales::pretty_breaks()) +
+  labs(
+    title = "Coping strategies mentioned in the open-ended responses",
+    subtitle = paste0("Keyword-based first-pass coding; denominator = ", n_informative_text, " informative written responses"),
+    x = "Responses mentioning each strategy", y = NULL
+  ) +
+  theme(panel.grid.major.y = element_blank())
+```
+
+## 3.2 Coverage of coping descriptions
+
+```{r q3-coping-coverage}
+strategy_columns_in_code <- paste0("cop_", names(strategy_patterns))
+responses_with_strategy_code <- coded_responses %>%
+  dplyr::filter(is_informative) %>%
+  dplyr::mutate(any_strategy_code = rowSums(dplyr::across(dplyr::all_of(strategy_columns_in_code))) > 0) %>%
+  dplyr::summarise(
+    informative_responses = dplyr::n(),
+    at_least_one_strategy_mentioned = sum(any_strategy_code),
+    no_strategy_keyword_detected = sum(!any_strategy_code)
+  )
+knitr::kable(responses_with_strategy_code, caption = "Coverage of coping strategies in informative written responses")
+```
+
+
+
+## 3.3 Co-occurrence heatmap of coping themes
+
+This matrix shows how often two coping themes were detected in the same informative written response. The diagonal represents the number of responses containing each individual theme; off-diagonal cells represent co-mentions.
+
+```{r q3-coping-theme-cooccurrence, fig.height=6.5, fig.width=9.5}
+strategy_code_columns <- paste0("cop_", names(strategy_patterns))
+strategy_flag_matrix <- as.matrix(
+  coded_responses %>%
+    dplyr::filter(is_informative) %>%
+    dplyr::select(dplyr::all_of(strategy_code_columns))
+)
+strategy_cooccurrence_matrix <- crossprod(strategy_flag_matrix)
+strategy_cooccurrence_long <- as.data.frame(as.table(strategy_cooccurrence_matrix)) %>%
+  dplyr::rename(strategy_x = Var2, strategy_y = Var1, co_mentions = Freq) %>%
+  dplyr::mutate(
+    strategy_x = factor(strategy_x, levels = strategy_code_columns, labels = unname(strategy_labels[names(strategy_patterns)])),
+    strategy_y = factor(strategy_y, levels = strategy_code_columns, labels = unname(strategy_labels[names(strategy_patterns)]))
+  )
+
+ggplot(strategy_cooccurrence_long, aes(x = strategy_x, y = strategy_y, fill = co_mentions)) +
+  geom_tile(colour = "white", linewidth = 0.8) +
+  geom_text(aes(label = co_mentions), size = 3.1, fontface = "bold") +
+  scale_fill_gradient(low = "#F3F5F6", high = "#2D7D68", name = "Co-mentions") +
+  labs(
+    title = "Co-occurrence between coping themes in written responses",
+    subtitle = "The diagonal shows individual theme counts; off-diagonal cells show responses mentioning both themes",
+    x = "Coping theme", y = "Coping theme"
+  ) +
+  theme(axis.text.x = element_text(angle = 28, hjust = 1, size = 8), axis.text.y = element_text(size = 8), panel.grid = element_blank())
+```
+
+## 3.4 Coping themes by self-rated English proficiency
+
+This heatmap compares the percentage of informative written responses mentioning each coping theme within each self-rated proficiency group. Percentages use the number of informative responses in each proficiency group as the denominator.
+
+```{r q3-coping-by-proficiency, fig.height=5.8}
+coping_proficiency_data <- coded_responses %>%
+  dplyr::filter(is_informative) %>%
+  dplyr::select(respondent_id, dplyr::all_of(strategy_code_columns)) %>%
+  dplyr::left_join(profile %>% dplyr::select(respondent_id, proficiency), by = "respondent_id") %>%
+  dplyr::filter(!is.na(proficiency)) %>%
+  tidyr::pivot_longer(
+    cols = dplyr::all_of(strategy_code_columns),
+    names_to = "strategy_code", values_to = "mentioned"
+  ) %>%
+  dplyr::group_by(proficiency, strategy_code) %>%
+  dplyr::summarise(
+    mentions = sum(mentioned),
+    group_n = dplyr::n_distinct(respondent_id),
+    pct = 100 * mentions / pmax(group_n, 1),
+    .groups = "drop"
+  ) %>%
+  dplyr::mutate(
+    strategy_theme = factor(
+      strategy_code,
+      levels = strategy_code_columns,
+      labels = unname(strategy_labels[names(strategy_patterns)])
+    )
+  )
+
+ggplot(coping_proficiency_data, aes(x = proficiency, y = strategy_theme, fill = pct)) +
+  geom_tile(colour = "white", linewidth = 0.8) +
+  geom_text(aes(label = paste0(round(pct, 1), "%\n(n=", group_n, ")")), size = 2.8, lineheight = 0.95) +
+  scale_fill_gradient(low = "#F4F6F8", high = "#2D7D68", name = "Responses mentioning theme") +
+  labs(
+    title = "Coping-theme mentions across self-rated proficiency groups",
+    subtitle = "Percentages are calculated within each proficiency group; themes may overlap within a response",
+    x = "Self-rated English proficiency", y = NULL
+  ) +
+  theme(axis.text.y = element_text(size = 8), panel.grid = element_blank())
+```
+
+## 3.5 Number of coping themes detected per informative response
+
+This distribution summarises how many different coping themes were detected in each informative answer. It describes the number of coded themes, not the total number of strategies a student uses outside the survey response.
+
+```{r q3-number-of-coping-themes, fig.height=4.8}
+coping_theme_counts <- coded_responses %>%
+  dplyr::filter(is_informative) %>%
+  dplyr::mutate(number_of_coping_themes = rowSums(dplyr::across(dplyr::all_of(strategy_code_columns)))) %>%
+  dplyr::count(number_of_coping_themes, name = "respondents")
+
+ggplot(coping_theme_counts, aes(x = factor(number_of_coping_themes), y = respondents)) +
+  geom_col(fill = "#2D7D68", width = 0.68) +
+  geom_text(aes(label = respondents), vjust = -0.35, size = 3.2) +
+  scale_y_continuous(expand = expansion(mult = c(0, 0.16))) +
+  labs(
+    title = "Number of coping themes detected in each informative response",
+    subtitle = "A response can contain several themes; zero means no coping keyword was detected",
+    x = "Number of coping themes detected", y = "Number of respondents"
+  ) +
+  theme(panel.grid.major.x = element_blank())
+```
+
+## 3.6 Response length and number of coded coping themes
+
+Longer answers have more opportunities to contain keywords. This diagnostic plot checks whether responses with more words also tend to receive more coping-theme codes. It helps assess a possible text-length effect in the automated coding.
+
+```{r q3-response-length-vs-code-count, fig.height=5.5}
+response_length_data <- coded_responses %>%
+  dplyr::filter(is_informative) %>%
+  dplyr::mutate(
+    word_count = stringr::str_count(response_clean, "\\S+"),
+    number_of_coping_themes = rowSums(dplyr::across(dplyr::all_of(strategy_code_columns)))
+  )
+
+ggplot(response_length_data, aes(x = word_count, y = number_of_coping_themes)) +
+  geom_jitter(width = 0.25, height = 0.12, alpha = 0.55, size = 1.8, colour = "#2D7D68") +
+  geom_smooth(method = "lm", se = TRUE, colour = "#A34236", linewidth = 0.9) +
+  scale_y_continuous(breaks = 0:length(strategy_code_columns)) +
+  labs(
+    title = "Relationship between written-response length and detected coping themes",
+    subtitle = "A positive relationship may partly reflect that longer responses provide more keyword opportunities",
+    x = "Number of words in the response", y = "Number of coping themes detected"
+  )
+```
+
+## 3.7 Overall anxiety among respondents who did and did not mention each coping theme
+
+This comparison shows the respondent-level anxiety mean for students whose written response did or did not contain each coping-theme code. The confidence intervals are descriptive; the groups are not randomised and the coding is based on keyword matching.
+
+```{r q3-anxiety-by-coping-mention, fig.height=7.2, fig.width=10}
+strategy_anxiety_long <- coded_responses %>%
+  dplyr::filter(is_informative) %>%
+  dplyr::select(respondent_id, dplyr::all_of(strategy_code_columns)) %>%
+  dplyr::left_join(respondent_overall, by = "respondent_id") %>%
+  tidyr::pivot_longer(
+    cols = dplyr::all_of(strategy_code_columns),
+    names_to = "strategy_code", values_to = "mentioned"
+  ) %>%
+  dplyr::mutate(mentioned_label = factor(ifelse(mentioned == 1, "Theme mentioned", "Not mentioned"), levels = c("Not mentioned", "Theme mentioned"))) %>%
+  dplyr::group_by(strategy_code, mentioned_label) %>%
+  dplyr::summarise(
+    n = sum(!is.na(overall_anxiety)),
+    mean_anxiety = mean(overall_anxiety, na.rm = TRUE),
+    sd_anxiety = stats::sd(overall_anxiety, na.rm = TRUE),
+    se = sd_anxiety / sqrt(pmax(n, 1)),
+    margin = stats::qt(0.975, df = pmax(n - 1, 1)) * se,
+    lower = mean_anxiety - margin,
+    upper = mean_anxiety + margin,
+    .groups = "drop"
+  ) %>%
+  dplyr::mutate(
+    strategy_theme = factor(
+      strategy_code,
+      levels = strategy_code_columns,
+      labels = unname(strategy_labels[names(strategy_patterns)])
+    )
+  )
+
+ggplot(strategy_anxiety_long, aes(x = mean_anxiety, y = strategy_theme, colour = mentioned_label)) +
+  geom_segment(
+    data = strategy_anxiety_long %>%
+      dplyr::select(strategy_theme, mentioned_label, mean_anxiety) %>%
+      tidyr::pivot_wider(names_from = mentioned_label, values_from = mean_anxiety) %>%
+      dplyr::mutate(xmin = pmin(`Not mentioned`, `Theme mentioned`, na.rm = TRUE), xmax = pmax(`Not mentioned`, `Theme mentioned`, na.rm = TRUE)),
+    aes(x = xmin, xend = xmax, y = strategy_theme, yend = strategy_theme),
+    inherit.aes = FALSE, colour = "grey70", linewidth = 0.8
+  ) +
+  geom_errorbarh(aes(xmin = lower, xmax = upper), height = 0.14, position = position_dodge(width = 0.48)) +
+  geom_point(size = 2.8, position = position_dodge(width = 0.48)) +
+  scale_x_continuous(limits = c(1, 5), breaks = 1:5) +
+  scale_colour_manual(values = c("Not mentioned" = "#637889", "Theme mentioned" = "#2D7D68")) +
+  labs(
+    title = "Overall anxiety score by whether each coping theme was mentioned",
+    subtitle = "Points = group means; horizontal intervals = 95% t confidence intervals; no causal inference is implied",
+    x = "Mean overall anxiety score", y = NULL, colour = NULL
+  ) +
+  theme(panel.grid.major.y = element_blank(), legend.position = "bottom")
+```
+
+
+## 3.8 Simple chart: coping strategies mentioned (bar chart)
+
+The bars show how many informative written answers contained each coping theme. The same student can mention more than one strategy, so the bars are not parts of one whole.
+
+```{r simple-q3-coping-bar, fig.height=6}
+simple_coping_data <- strategy_summary %>%
+  dplyr::filter(n > 0) %>%
+  dplyr::mutate(theme = forcats::fct_reorder(theme, n))
+
+ggplot(simple_coping_data, aes(x = n, y = theme)) +
+  geom_col(fill = "#2D7D68", width = 0.68) +
+  geom_text(aes(label = paste0(n, " (", round(pct, 1), "%)")), hjust = -0.12, size = 3.1) +
+  scale_x_continuous(expand = expansion(mult = c(0, 0.22))) +
+  labs(
+    title = "Coping strategies mentioned in written answers",
+    subtitle = "Keyword-based first-pass coding; students could mention more than one strategy",
+    x = "Number of responses mentioning the strategy", y = NULL
+  ) +
+  theme(panel.grid.major.y = element_blank())
+```
+
+## 3.9 Simple chart: coping strategies by proficiency (grouped bar chart)
+
+Each colour represents an English-proficiency group. The bar length shows the percentage of informative responses in that group that mentioned the coping theme. Themes may overlap within a student's answer.
+
+```{r simple-q3-coping-proficiency-bar, fig.height=7.2}
+ggplot(coping_proficiency_data, aes(x = pct, y = strategy_theme, fill = proficiency)) +
+  geom_col(position = position_dodge(width = 0.78), width = 0.68) +
+  scale_x_continuous(labels = function(x) paste0(x, "%"), expand = expansion(mult = c(0, 0.08))) +
+  scale_fill_brewer(palette = "Set2") +
+  labs(
+    title = "Coping themes mentioned by English-proficiency group",
+    subtitle = "Percentages are calculated within each proficiency group",
+    x = "Responses mentioning the theme", y = NULL, fill = "English proficiency"
+  ) +
+  theme(panel.grid.major.y = element_blank())
+```
+
+# Question 4 — Association between anxiety sources and coping strategies
+
+Because the structured coping fields contain no data, associations are estimated only from the themes co-mentioned in each informative written response. For each source–strategy pair, the analysis calculates:
+
+- **Co-occurrence count:** number of respondents whose text contains both codes.
+- **Phi coefficient:** direction and strength of association between two binary codes.
+- **Fisher's exact test:** exploratory test of independence, followed by Benjamini–Hochberg adjustment across the tested pairs.
+
+A positive phi coefficient indicates that the two themes co-occur more often than expected under independence in this sample. Results remain sensitive to the keyword codebook and should be reviewed manually.
+
+## 4.1 Calculate source–coping associations
+
+```{r q4-association-statistics}
+source_vars <- paste0("src_", names(source_patterns)[names(source_patterns) != "explicit_no_anxiety"])
+strategy_vars <- paste0("cop_", names(strategy_patterns))
+association_base <- coded_responses %>% dplyr::filter(is_informative)
+
+calculate_pair <- function(source_var, strategy_var) {
+  x <- association_base[[source_var]]
+  y <- association_base[[strategy_var]]
+  n <- length(x)
+  a <- sum(x == 1 & y == 1)
+  source_n <- sum(x == 1)
+  strategy_n <- sum(y == 1)
+  denominator <- sqrt(source_n * (n - source_n) * strategy_n * (n - strategy_n))
+  phi <- if (denominator > 0) (a * n - source_n * strategy_n) / denominator else NA_real_
+  b <- source_n - a
+  c <- strategy_n - a
+  d <- n - a - b - c
+  tab <- matrix(c(a, b, c, d), nrow = 2, byrow = TRUE)
+  p_value <- tryCatch(stats::fisher.test(tab)$p.value, error = function(e) NA_real_)
+  tibble::tibble(
+    n = n,
+    cooccurrence = a,
+    source_mentions = source_n,
+    strategy_mentions = strategy_n,
+    phi = phi,
+    p_value = p_value
+  )
+}
+
+association_results <- tidyr::crossing(
+  source_var = source_vars,
+  strategy_var = strategy_vars
+) %>%
+  dplyr::mutate(stats = purrr::map2(source_var, strategy_var, calculate_pair)) %>%
+  tidyr::unnest(stats) %>%
+  dplyr::mutate(
+    p_adjusted = stats::p.adjust(p_value, method = "BH"),
+    source_key = stringr::str_remove(source_var, "^src_"),
+    strategy_key = stringr::str_remove(strategy_var, "^cop_"),
+    source_theme = unname(source_labels[source_key]),
+    strategy_theme = unname(strategy_labels[strategy_key])
+  ) %>%
+  dplyr::arrange(p_adjusted, dplyr::desc(abs(phi)))
+
+readr::write_csv(association_results, file.path(output_dir, "source_coping_associations.csv"))
+
+knitr::kable(
+  association_results %>%
+    dplyr::arrange(dplyr::desc(cooccurrence)) %>%
+    dplyr::slice_head(n = 15) %>%
+    dplyr::transmute(
+      `Perceived source` = source_theme,
+      `Coping strategy` = strategy_theme,
+      `Co-mentions` = cooccurrence,
+      `Phi` = round(phi, 2),
+      `Fisher p` = signif(p_value, 3),
+      `BH-adjusted p` = signif(p_adjusted, 3)
+    ),
+  caption = "Fifteen source–coping pairs with the highest co-occurrence counts"
+)
+
+strongest_pair <- association_results %>%
+  dplyr::filter(!is.na(phi)) %>%
+  dplyr::arrange(dplyr::desc(abs(phi))) %>%
+  dplyr::slice_head(n = 1)
+```
+
+The largest absolute phi coefficient in the coded data linked **`r if (nrow(strongest_pair) == 0) "no estimable pair" else strongest_pair$source_theme[[1]]`** with **`r if (nrow(strongest_pair) == 0) "no estimable coping theme" else strongest_pair$strategy_theme[[1]]`** (`r if (nrow(strongest_pair) == 0) "phi unavailable" else paste0("phi = ", round(strongest_pair$phi[[1]], 2), "; co-mentions = ", strongest_pair$cooccurrence[[1]])`). This is the strongest observed binary-code association in this dataset, not proof that one theme leads to the other.
+
+## 4.2 Source–coping association heatmap
+
+```{r q4-association-heatmap, fig.height=6.8, fig.width=10.5}
+heatmap_data <- association_results %>%
+  dplyr::mutate(
+    source_theme = factor(source_theme, levels = rev(unname(source_labels[names(source_labels) != "explicit_no_anxiety"]))),
+    strategy_theme = factor(strategy_theme, levels = unname(strategy_labels))
+  )
+
+ggplot(heatmap_data, aes(x = strategy_theme, y = source_theme, fill = phi)) +
+  geom_tile(colour = "white", linewidth = 0.8) +
+  geom_text(
+    aes(label = ifelse(is.na(phi), "NA", paste0(sprintf("%.2f", phi), "\n(n=", cooccurrence, ")"))),
+    size = 2.7, lineheight = 0.95
+  ) +
+  scale_fill_gradient2(
+    low = "#2C7BB6", mid = "#F7F7F7", high = "#D7191C",
+    midpoint = 0, limits = c(-1, 1), na.value = "grey85"
+  ) +
+  labs(
+    title = "Co-occurrence between perceived anxiety sources and coping strategies",
+    subtitle = "Tile colour = phi coefficient; text = phi and number of co-mentions",
+    x = "Coping strategy mentioned", y = "Perceived source mentioned", fill = "Phi"
+  ) +
+  theme(
+    axis.text.x = element_text(angle = 28, hjust = 1, vjust = 1, size = 8),
+    axis.text.y = element_text(size = 8),
+    panel.grid = element_blank()
+  )
+```
+
+## 4.3 Bipartite source–coping network
+
+This network displays source–strategy pairs that appear together in at least three informative responses. Wider curves indicate more co-mentions; curve colour reflects the phi coefficient. The network is descriptive and should not be read as a causal pathway.
+
+```{r q4-network, fig.height=7.5, fig.width=11}
+source_nodes <- tibble::tibble(
+  node = source_vars,
+  label = unname(source_labels[stringr::str_remove(source_vars, "^src_")]),
+  x = 0.08,
+  y = rev(seq_along(source_vars))
+)
+strategy_nodes <- tibble::tibble(
+  node = strategy_vars,
+  label = unname(strategy_labels[stringr::str_remove(strategy_vars, "^cop_")]),
+  x = 0.92,
+  y = rev(seq_along(strategy_vars))
+)
+
+network_edges <- association_results %>%
+  dplyr::filter(cooccurrence >= 3) %>%
+  dplyr::left_join(source_nodes %>% dplyr::select(node, source_y = y), by = c("source_var" = "node")) %>%
+  dplyr::left_join(strategy_nodes %>% dplyr::select(node, strategy_y = y), by = c("strategy_var" = "node"))
+
+network_plot <- ggplot() +
+  geom_curve(
+    data = network_edges,
+    aes(x = 0.14, y = source_y, xend = 0.86, yend = strategy_y, linewidth = cooccurrence, colour = phi),
+    curvature = 0.22, alpha = 0.48, inherit.aes = FALSE
+  ) +
+  geom_point(data = source_nodes, aes(x = x, y = y), size = 3.2, colour = "#B24A3A") +
+  geom_text(data = source_nodes, aes(x = x - 0.035, y = y, label = label), hjust = 1, size = 3.0) +
+  geom_point(data = strategy_nodes, aes(x = x, y = y), size = 3.2, colour = "#2D7D68") +
+  geom_text(data = strategy_nodes, aes(x = x + 0.035, y = y, label = label), hjust = 0, size = 3.0) +
+  scale_x_continuous(limits = c(-0.72, 1.72), breaks = NULL) +
+  scale_y_continuous(breaks = NULL, expand = expansion(add = 0.6)) +
+  scale_linewidth(range = c(0.35, 2.2), name = "Co-mentions") +
+  scale_colour_gradient2(low = "#2C7BB6", mid = "grey75", high = "#D7191C", midpoint = 0, name = "Phi") +
+  labs(
+    title = "Bipartite network of anxiety-source and coping co-mentions",
+    subtitle = "Only pairs mentioned together by at least three respondents are displayed",
+    x = NULL, y = NULL
+  ) +
+  theme_void() +
+  theme(legend.position = "bottom")
+
+if (nrow(network_edges) > 0) {
+  print(network_plot)
+} else {
+  cat("No source–coping pair reached the minimum display threshold of three co-mentions. The heatmap and association table still show the full results.\n")
+}
+```
+
+
+
+## 4.4 Bubble matrix of observed and expected source–coping co-occurrence
+
+The bubble matrix extends the phi heatmap by showing the observed number of co-mentions through bubble size and the difference between observed and expected co-mentions through fill colour. Positive excess indicates more co-mentions than expected under independence; negative excess indicates fewer.
+
+```{r q4-observed-expected-bubble-matrix, fig.height=6.8, fig.width=10.5}
+association_bubble_data <- association_results %>%
+  dplyr::mutate(
+    expected_cooccurrence = source_mentions * strategy_mentions / pmax(n, 1),
+    excess_cooccurrence = cooccurrence - expected_cooccurrence,
+    source_theme = factor(source_theme, levels = rev(unname(source_labels[names(source_labels) != "explicit_no_anxiety"]))),
+    strategy_theme = factor(strategy_theme, levels = unname(strategy_labels))
+  )
+
+ggplot(association_bubble_data, aes(x = strategy_theme, y = source_theme)) +
+  geom_point(aes(size = cooccurrence, fill = excess_cooccurrence), shape = 21, colour = "grey25", alpha = 0.9) +
+  scale_size(range = c(2, 10), breaks = scales::pretty_breaks(4), name = "Observed\nco-mentions") +
+  scale_fill_gradient2(low = "#2C7BB6", mid = "white", high = "#B2182B", midpoint = 0, name = "Observed −\nexpected") +
+  labs(
+    title = "Observed versus expected co-occurrence of anxiety sources and coping themes",
+    subtitle = "Bubble size = observed co-mentions; fill = observed minus expected co-mentions under independence",
+    x = "Coping theme mentioned", y = "Anxiety source mentioned"
+  ) +
+  theme(axis.text.x = element_text(angle = 28, hjust = 1, size = 8), axis.text.y = element_text(size = 8), panel.grid = element_blank())
+```
+
+
+## 4.5 Ranked source–coping pairs by absolute phi coefficient
+
+This lollipop plot ranks the strongest estimable binary-code relationships by absolute phi. Colour distinguishes the sign of the coefficient, while the zero line separates positive from negative associations. These are exploratory co-mentions, not causal relationships.
+
+```{r q4-ranked-association-pairs, fig.height=8, fig.width=10}
+ranked_association_data <- association_results %>%
+  dplyr::filter(!is.na(phi)) %>%
+  dplyr::arrange(dplyr::desc(abs(phi))) %>%
+  dplyr::slice_head(n = 15) %>%
+  dplyr::mutate(
+    pair_label = paste0(source_theme, "  ↔  ", strategy_theme),
+    pair_label = forcats::fct_reorder(pair_label, abs(phi))
+  )
+
+ggplot(ranked_association_data, aes(x = phi, y = pair_label, colour = phi > 0)) +
+  geom_vline(xintercept = 0, colour = "grey40", linewidth = 0.6) +
+  geom_segment(aes(x = 0, xend = phi, yend = pair_label), linewidth = 1.0, alpha = 0.8) +
+  geom_point(aes(size = cooccurrence)) +
+  scale_colour_manual(
+    values = c("TRUE" = "#B24A3A", "FALSE" = "#356B8C"),
+    breaks = c("FALSE", "TRUE"), labels = c("Negative", "Positive"), name = "Association sign"
+  ) +
+  scale_size(range = c(2.4, 6), name = "Co-mentions") +
+  scale_x_continuous(limits = c(-1, 1), breaks = seq(-1, 1, 0.25)) +
+  labs(
+    title = "Fifteen strongest source–coping associations by absolute phi",
+    subtitle = "Pairs are ranked by absolute phi; larger points indicate more observed co-mentions",
+    x = "Phi coefficient", y = NULL
+  ) +
+  theme(axis.text.y = element_text(size = 7.6), panel.grid.major.y = element_blank(), legend.position = "bottom")
+```
+
+
+## 4.6 Simple chart: most common source–coping combinations (bar chart)
+
+Each bar represents the number of informative written answers that mentioned both a perceived anxiety source and a coping strategy. A longer bar means that combination appeared in more answers. This does not prove that the strategy was used because of that source.
+
+```{r simple-q4-top-cooccurrence-bar, fig.height=7.2}
+simple_pair_data <- association_results %>%
+  dplyr::filter(!is.na(cooccurrence), cooccurrence > 0) %>%
+  dplyr::arrange(dplyr::desc(cooccurrence), dplyr::desc(abs(phi))) %>%
+  dplyr::slice_head(n = 12) %>%
+  dplyr::mutate(
+    pair_label = paste0(source_theme, " + ", strategy_theme),
+    pair_label = forcats::fct_reorder(pair_label, cooccurrence)
+  )
+
+if (nrow(simple_pair_data) > 0) {
+  ggplot(simple_pair_data, aes(x = cooccurrence, y = pair_label)) +
+    geom_col(fill = "#687F91", width = 0.68) +
+    geom_text(aes(label = cooccurrence), hjust = -0.15, size = 3.2) +
+    scale_x_continuous(expand = expansion(mult = c(0, 0.18))) +
+    labs(
+      title = "Most common combinations of anxiety sources and coping strategies",
+      subtitle = "A combination is counted when both themes appear in the same written answer",
+      x = "Number of responses mentioning both themes", y = NULL
+    ) +
+    theme(panel.grid.major.y = element_blank())
+} else {
+  plot.new()
+  text(0.5, 0.5, "No source–coping combinations were detected in the written answers")
+}
+```
+
+# Consolidated findings tables
+
+The tables below provide a compact evidence summary that can be used when writing the Results section. The values are generated directly from the workbook when the report is knitted.
+
+```{r consolidated-findings}
+knitr::kable(
+  item_summary %>%
+    dplyr::arrange(dplyr::desc(mean_anxiety)) %>%
+    dplyr::slice_head(n = 5) %>%
+    dplyr::transmute(
+      `Highest anxiety statements` = item_text,
+      `Mean` = round(mean_anxiety, 2),
+      `High anxiety (%)` = round(high_anxiety_pct, 1)
+    ),
+  caption = "Five highest-scoring anxiety statements"
+)
+
+knitr::kable(
+  source_summary %>%
+    dplyr::filter(code_key != "explicit_no_anxiety") %>%
+    dplyr::arrange(dplyr::desc(n)) %>%
+    dplyr::transmute(`Open-response source theme` = theme, `n` = n, `Percent` = round(pct, 1)),
+  caption = "Open-response anxiety-source themes"
+)
+
+knitr::kable(
+  strategy_summary %>%
+    dplyr::arrange(dplyr::desc(n)) %>%
+    dplyr::transmute(`Open-response coping theme` = theme, `n` = n, `Percent` = round(pct, 1)),
+  caption = "Open-response coping themes"
+)
+```
+
+# Limitations and interpretation cautions
+
+1. **Missing structured coping data:** All 15 structured coping-strategy columns are blank. Questions 3 and 4 therefore rely on the single open-ended text field.
+2. **Keyword coding:** The qualitative themes are generated by transparent regular-expression dictionaries. Keywords may miss an idea expressed in different wording or classify a phrase without fully understanding its context. Review the exported coded responses and revise the codebook before final submission.
+3. **Combined open-ended prompt:** The free-text question asks about both anxiety triggers and what increases comfort. A response can therefore contain both sources and coping resources.
+4. **Researcher-defined domains:** The linguistic, psychological, and classroom groupings are content-based analytical categories. They are not validated factor scores and do not establish an underlying factor structure.
+5. **Self-report and cross-sectional design:** The data capture reported perceptions at one point in time. They cannot show that a factor causes anxiety or that a coping strategy reduces it.
+6. **Generalisation:** Findings describe these 106 respondents. Do not generalise to all undergraduate students unless the sampling design supports that inference.
+7. **Data cleaning:** The “Strongly sagree” response variant was standardised to “Strongly agree”. Review any future unexpected response labels before scoring.
+
+# Files generated by this analysis
+
+When the report is knitted, an `analysis_outputs/` folder is created containing:
+
+- `anxiety_item_summary.csv` — item-level anxiety means, medians, and high-anxiety percentages.
+- `open_response_source_themes.csv` — coded anxiety-source themes.
+- `open_response_coping_themes.csv` — coded coping-strategy themes.
+- `coded_open_responses_for_manual_review.csv` — each open-ended response with its binary source and coping codes for manual checking.
+- `source_coping_associations.csv` — co-occurrence counts, phi coefficients, Fisher tests, and adjusted p-values.
+
+**Recommended reporting language:** “The open-ended responses most frequently mentioned …” rather than “students use …” when describing strategy frequencies, because the structured coping-strategy measures were not completed in this dataset.
+
+## Visualization inventory
+
+The report includes advanced visuals for deeper analysis and an additional set of familiar charts that are easier to explain in a presentation: gender pie chart; English-proficiency bar chart; overall anxiety-level pie chart; domain-score histograms; ranked bar charts for the highest anxiety statements, written-response anxiety sources, and coping strategies; a word cloud of the written answers; simple bar charts comparing average anxiety by domain, proficiency, and semester; a grouped bar chart comparing coping themes by proficiency; and a bar chart of the most common source–coping combinations. These are alongside the original Likert charts, confidence-interval plots, heatmaps, correlation plots, respondent profiles, and source–coping association visuals.
+
+**Chart-reading reminder:** Pie charts are only used for categories where each respondent belongs to one group. Coping themes and anxiety-source themes can overlap in a single written answer, so bar charts are used for those themes instead of pie charts.
+
+# End of report
